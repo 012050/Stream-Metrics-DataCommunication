@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { summarizeRecording } from '../src/data/comparison.js';
-import { vodSegmentRoute } from '../src/data/netemApi.js';
+import { MONITOR_VOD_PROXY, vodSegmentRoute } from '../src/data/netemApi.js';
 import { readHlsSegment } from '../src/data/vodMetrics.js';
 
 const stats = { loaded: 150_000, loading: { start: 100, first: 500, end: 1100 }, aborted: false };
@@ -27,6 +27,15 @@ test('uses part timings for a part response and keeps unavailable throughput nul
   const incomplete = { ...fragment, stats: { loaded: 1000, loading: { start: 100, end: 100 } } };
   assert.deepEqual(readHlsSegment({ frag: incomplete }), { throughputKbps: null, delivery: 'unverified', responseUrl: null });
   assert.equal(readHlsSegment({ frag: { ...fragment, stats: undefined } }).throughputKbps, null);
+});
+
+test('matches monitor segment timing to the proxy response URL', () => {
+  const url = 'https://example.org/segment.ts?token=a%2Bb';
+  const responseURL = `${MONITOR_VOD_PROXY}?${new URLSearchParams({ url })}`;
+  const segment = readHlsSegment({ frag: { ...fragment, url }, networkDetails: { responseURL } },
+    (requestUrl) => requestUrl === responseURL ? networkTiming() : []);
+  assert.equal(segment.throughputKbps, 1200);
+  assert.equal(vodSegmentRoute(segment.responseUrl), 'proxy');
 });
 
 test('distinguishes cache, inaccessible timing, and verified high network goodput without capping', () => {

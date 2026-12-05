@@ -1,4 +1,4 @@
-"""VOD(HLS)용 네트워크 제한 프록시.
+"""VOD(HLS) 모니터링 및 네트워크 실험용 프록시.
 
 브라우저(hls.js)가 원본 대신 `/api/vod-proxy/<파일>`을 요청하면, 백엔드가 원본 서버에서
 받아 오면서 (1) 추가 지연 (2) 유효 처리량 제한을 적용해서 내려준다.
@@ -25,6 +25,7 @@ CHUNK_BYTES = 8192
 PASS_HEADERS = ("content-type", "content-length", "content-range", "accept-ranges", "content-encoding", "etag", "last-modified")
 
 router = APIRouter(tags=["netem"])
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class VodShaper:
@@ -82,6 +83,25 @@ class VodShaper:
 shaper = VodShaper()
 
 
+@router.get("/api/vod-monitor-proxy")
+async def monitor_vod_proxy(url: str, request: Request) -> StreamingResponse:
+    # 임의의 VOD 주소를 받으므로 로컬 대시보드에만 이 경로를 허용한다.
+    try:
+        origin_host = urlsplit(request.headers.get("origin", "")).hostname
+    except ValueError:
+        origin_host = None
+    if not request.client or request.client.host not in LOOPBACK_HOSTS or origin_host not in LOOPBACK_HOSTS:
+        raise HTTPException(status_code=403, detail="로컬 대시보드에서만 VOD 모니터링 프록시를 사용할 수 있습니다.")
+
+    try:
+        target = httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        raise HTTPException(status_code=400, detail="잘못된 VOD 주소입니다.") from exc
+    if target.scheme not in ("http", "https") or not target.host or target.userinfo:
+        raise HTTPException(status_code=400, detail="VOD 주소는 인증 정보가 없는 HTTP 또는 HTTPS URL이어야 합니다.")
+    return await stream_vod(target, request)
+
+
 @router.get("/api/vod-proxy/{path:path}")
 async def vod_proxy(path: str, request: Request) -> StreamingResponse:
     if not shaper.active or shaper.base is None:
@@ -102,11 +122,17 @@ async def vod_proxy(path: str, request: Request) -> StreamingResponse:
     target = base + path
     if request.url.query:
         target += "?" + request.url.query
+    return await stream_vod(target, request, generation=generation)
+
+
+async def stream_vod(target: str | httpx.URL, request: Request, *, generation: int | None = None) -> StreamingResponse:
     headers = {"range": request.headers["range"]} if "range" in request.headers else {}
 
     client = httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=30.0))
     try:
-        upstream = await client.send(client.build_request("GET", target, headers=headers), stream=True)
+        upstream = await client.send(
+            client.build_request("GET", target, headers=headers), stream=True, follow_redirects=generation is None,
+        )
     except httpx.HTTPError as exc:
         await client.aclose()
         raise HTTPException(status_code=502, detail=f"원본 VOD 서버에 연결할 수 없습니다: {exc}") from exc
@@ -126,4 +152,7 @@ async def vod_proxy(path: str, request: Request) -> StreamingResponse:
     out_headers = {k: v for k, v in upstream.headers.items() if k.lower() in PASS_HEADERS}
     out_headers["Cache-Control"] = "no-store"
     out_headers["Timing-Allow-Origin"] = "*"
+    if generation is None:
+        out_headers["X-VOD-Source-URL"] = str(upstream.url)
+        out_headers["Access-Control-Expose-Headers"] = "X-VOD-Source-URL"
     return StreamingResponse(body(), status_code=upstream.status_code, headers=out_headers)

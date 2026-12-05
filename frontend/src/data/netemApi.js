@@ -1,4 +1,5 @@
 export const API_BASE = 'http://localhost:8000';
+export const MONITOR_VOD_PROXY = `${API_BASE}/api/vod-monitor-proxy`;
 
 async function request(method, body) {
   let response;
@@ -37,7 +38,7 @@ export function vodSegmentRoute(responseUrl) {
   try {
     const url = new URL(responseUrl);
     if (!['http:', 'https:'].includes(url.protocol)) return 'unknown';
-    return url.origin === API_BASE && url.pathname.startsWith('/api/vod-proxy/')
+    return url.origin === API_BASE && (url.pathname.startsWith('/api/vod-proxy/') || url.pathname === '/api/vod-monitor-proxy')
       ? 'proxy'
       : 'direct';
   } catch {

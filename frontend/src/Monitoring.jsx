@@ -6,11 +6,12 @@ import { clock, COLORS, COMMON_METRICS, dateTime, duration, formatNumber, METRIC
 import { Badge, Card, Detail, Metric, MetricChart, PageTitle, SectionTitle, Status } from './ui.jsx';
 import { usePlayerFeed } from './usePlayerFeed.js';
 
-export function PlayerPane({ mode, url, sourceUrl, onConnect, onMetrics, onStatus, sessionKey, children }) {
+export function PlayerPane({ mode, url, sourceUrl, monitorVod, onConnect, onMetrics, onStatus, sessionKey, children }) {
   const Player = mode === 'live' ? LivePlayer : VodPlayer;
   return <Card className="player-card ui-player">
     <div className="card-heading"><h3>{mode.toUpperCase()} · {PROTOCOL[mode]}</h3></div>
-    <Player key={sessionKey} url={url} sourceUrl={sourceUrl} onConnect={onConnect} onMetrics={onMetrics} onStatus={onStatus} showMetrics={false} />
+    <Player key={sessionKey} url={url} sourceUrl={sourceUrl} monitorVod={monitorVod}
+      onConnect={onConnect} onMetrics={onMetrics} onStatus={onStatus} showMetrics={false} />
     {children}
   </Card>;
 }
@@ -94,7 +95,8 @@ export function MonitorPage({ mode, url, probe, onConnect, onStatus }) {
     <PageTitle title={`${label} 모니터링`} detail={`${PROTOCOL[mode]} 영상의 실제 전송 및 재생 상태`}
       action={<Badge variant={mode === 'live' ? 'cyan' : 'purple'}>{PROTOCOL[mode]}</Badge>} />
     <div className="monitor-layout">
-      <PlayerPane mode={mode} url={url} onConnect={onConnect} onMetrics={feed.onMetrics} onStatus={feed.onStatus} />
+      <PlayerPane mode={mode} url={url} monitorVod={mode === 'vod'}
+        onConnect={onConnect} onMetrics={feed.onMetrics} onStatus={feed.onStatus} />
       <div className="ui-monitor-rail">
         <PlayerSummary mode={mode} samples={feed.samples} />
         <section aria-label="영상 옆 핵심 그래프" className="ui-monitor-charts">

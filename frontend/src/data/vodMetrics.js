@@ -1,3 +1,5 @@
+import { MONITOR_VOD_PROXY } from './netemApi.js';
+
 export function readHlsSegment({ frag, part, networkDetails }, timingEntries = () => []) {
   if (frag.type !== 'main' || !Number.isFinite(frag.sn) || frag.bitrateTest) return null;
 
@@ -7,7 +9,9 @@ export function readHlsSegment({ frag, part, networkDetails }, timingEntries = (
   // Request-to-completion goodput includes the time waiting for the response.
   const elapsed = loading?.end - loading?.start;
   const responseUrl = networkDetails?.responseURL || networkDetails?.url || null;
-  const requestUrl = part?.url || frag.url || responseUrl;
+  const requestUrl = responseUrl?.startsWith(`${MONITOR_VOD_PROXY}?`)
+    ? responseUrl
+    : part?.url || frag.url || responseUrl;
   const entry = requestUrl && loading && timingEntries(requestUrl).findLast((item) =>
     ['xmlhttprequest', 'fetch'].includes(item.initiatorType) &&
     item.startTime >= loading.start && item.responseEnd <= loading.end &&

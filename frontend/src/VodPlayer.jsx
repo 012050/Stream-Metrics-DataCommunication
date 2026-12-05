@@ -2,21 +2,43 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Play } from 'lucide-react';
 import Hls from 'hls.js';
 import { readHlsSegment } from './data/vodMetrics.js';
-import { vodSegmentRoute } from './data/netemApi.js';
+import { MONITOR_VOD_PROXY, vodSegmentRoute } from './data/netemApi.js';
 import { createPlaybackMetrics, newSessionId } from './data/playbackMetrics.js';
 import { isBigBuckBunnySource } from './data/vodAttribution.js';
 
-export default function VodPlayer({ url, sourceUrl = url, onConnect, small = false, onMetrics, onStatus, showMetrics = true }) {
-  const showAttribution = isBigBuckBunnySource(sourceUrl, window.location.origin);
-  return <VodSession key={url} {...{ url, onConnect, small, onMetrics, onStatus, showMetrics, showAttribution }} />;
+class MonitorVodLoader extends Hls.DefaultConfig.loader {
+  constructor(config) {
+    super({
+      ...config,
+      xhrSetup(xhr, url) {
+        xhr.open('GET', `${MONITOR_VOD_PROXY}?${new URLSearchParams({ url })}`, true);
+      },
+    });
+  }
+
+  load(context, config, callbacks) {
+    super.load(context, config, {
+      ...callbacks,
+      onSuccess(response, stats, requestContext, xhr) {
+        // hls.js resolves playlist references against the final upstream URL.
+        const sourceUrl = xhr.getResponseHeader('X-VOD-Source-URL') || requestContext.url;
+        callbacks.onSuccess({ ...response, url: sourceUrl }, stats, requestContext, xhr);
+      },
+    });
+  }
 }
 
-function VodSession({ url, onConnect, small, onMetrics, onStatus, showMetrics, showAttribution }) {
+export default function VodPlayer({ url, sourceUrl = url, monitorVod = false, onConnect, small = false, onMetrics, onStatus, showMetrics = true }) {
+  const showAttribution = isBigBuckBunnySource(sourceUrl, window.location.origin);
+  return <VodSession key={url} {...{ url, monitorVod, onConnect, small, onMetrics, onStatus, showMetrics, showAttribution }} />;
+}
+
+function VodSession({ url, monitorVod, onConnect, small, onMetrics, onStatus, showMetrics, showAttribution }) {
   const [active, setActive] = useState(true);
   return (
     <div className={`video-panel video-vod ${small ? 'video-small' : ''}`}>
       {url && active ? (
-        <VodPlayback url={url} onStop={() => setActive(false)} onMetrics={onMetrics} onStatus={onStatus}
+        <VodPlayback url={url} monitorVod={monitorVod} onStop={() => setActive(false)} onMetrics={onMetrics} onStatus={onStatus}
           showMetrics={showMetrics} showAttribution={showAttribution} />
       ) : (
         <div className="video-placeholder">
@@ -36,7 +58,7 @@ function VodSession({ url, onConnect, small, onMetrics, onStatus, showMetrics, s
   );
 }
 
-function VodPlayback({ url, onStop, onMetrics, onStatus, showMetrics, showAttribution }) {
+function VodPlayback({ url, monitorVod, onStop, onMetrics, onStatus, showMetrics, showAttribution }) {
   const videoRef = useRef(null);
   const [status, setStatus] = useState('불러오는 중');
   const [metrics, setMetrics] = useState(null);
@@ -157,7 +179,7 @@ function VodPlayback({ url, onStop, onMetrics, onStatus, showMetrics, showAttrib
         });
         timingObserver.observe({ type: 'resource' });
       }
-      hls = new Hls({ enableWorker: true });
+      hls = new Hls({ enableWorker: true, ...(monitorVod ? { loader: MonitorVodLoader } : {}) });
       hls.once(Hls.Events.MEDIA_ATTACHED, startPlayback);
       hls.on(Hls.Events.LEVEL_SWITCHED, () => measure());
       hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
@@ -202,7 +224,7 @@ function VodPlayback({ url, onStop, onMetrics, onStatus, showMetrics, showAttrib
       onMetrics?.(null);
       onStatus?.(null);
     };
-  }, [url, onMetrics, onStatus]);
+  }, [url, monitorVod, onMetrics, onStatus]);
 
   return (
     <div className="vod-playback">

@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 import unittest
+from unittest.mock import patch
 import httpx
 
 from fastapi import FastAPI
@@ -20,8 +21,17 @@ PAYLOAD = b"x" * 100_000
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b"#EXTM3U\n" if self.path.endswith(".m3u8") else PAYLOAD
-        self.send_response(200)
+        if self.path == "/vod/team/redirect.m3u8":
+            self.send_response(302)
+            self.send_header("Location", "nested/master.m3u8?token=a%2Bb&part=1")
+            self.end_headers()
+            return
+        body = b"#EXTM3U\n" if self.path.partition("?")[0].endswith(".m3u8") else PAYLOAD
+        byte_range = self.headers.get("Range") == "bytes=10-19"
+        self.send_response(206 if byte_range else 200)
+        if byte_range:
+            self.send_header("Content-Range", f"bytes 10-19/{len(body)}")
+            body = body[10:20]
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -112,7 +122,7 @@ class ProxyTests(unittest.TestCase):
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         app = FastAPI()
         app.include_router(vod_router)
-        cls.client = TestClient(app)
+        cls.client = TestClient(app, client=("127.0.0.1", 50000))
 
     @classmethod
     def tearDownClass(cls):
@@ -157,6 +167,45 @@ class ProxyTests(unittest.TestCase):
             shaper.configure(Conditions(1000, 0, 0), "ftp://x/y.m3u8")
         with self.assertRaises(ValueError):
             shaper.configure(Conditions(1000, 0, 0), "http://x/dir/")
+
+    def test_monitor_stream_is_independent_of_experiment_conditions(self):
+        shaper.configure(Conditions(100, 500, 100), self.url())
+        self.addCleanup(shaper.reset)
+        params = {"url": self.url("segment.ts")}
+        headers = {"Origin": "http://localhost:5173", "Range": "bytes=10-19"}
+
+        with patch.object(shaper, "throttle") as throttle:
+            response = self.client.get("/api/vod-monitor-proxy", params=params, headers=headers)
+        throttle.assert_not_called()
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response.content, PAYLOAD[10:20])
+        self.assertEqual(response.headers["Content-Range"], f"bytes 10-19/{len(PAYLOAD)}")
+        self.assertEqual(response.headers["Timing-Allow-Origin"], "*")
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(shaper.stats(), {"requests": 0, "bytesSent": 0, "rejected": 0})
+        self.assertEqual(self.client.get("/api/vod-proxy/segment.ts").status_code, 503)
+
+    def test_monitor_follows_playlist_redirect_without_an_experiment(self):
+        shaper.reset()
+        response = self.client.get(
+            "/api/vod-monitor-proxy",
+            params={"url": self.url("redirect.m3u8")},
+            headers={"Origin": "http://localhost:5173"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b"#EXTM3U\n")
+        self.assertEqual(response.headers["X-VOD-Source-URL"], self.url("nested/master.m3u8?token=a%2Bb&part=1"))
+        self.assertEqual(response.headers["Access-Control-Expose-Headers"], "X-VOD-Source-URL")
+
+    def test_monitor_rejects_nonlocal_origin_and_unsupported_url(self):
+        for origin, url, status in [
+            ("https://example.org", self.url(), 403),
+            ("http://localhost:5173", "file:///master.m3u8", 400),
+            ("http://localhost:5173", "https://user:password@example.org/master.m3u8", 400),
+        ]:
+            with self.subTest(origin=origin, status=status):
+                response = self.client.get("/api/vod-monitor-proxy", params={"url": url}, headers={"Origin": origin})
+                self.assertEqual(response.status_code, status)
 
 
 class ProxySessionBoundaryTests(unittest.IsolatedAsyncioTestCase):
